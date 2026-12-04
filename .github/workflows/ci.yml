@@ -72,20 +72,45 @@ jobs:
       # transport, then initialize + tools/list. Unit tests stayed green while
       # langfuse-mcp v1.1.6/v1.1.7 crash-looped at import in prod (2026-10-07,
       # TETRA-2023/langfuse-mcp#81); this step is what catches that. Dummy
-      # credentials only: tools/list must not need a live Open WebUI. The server runs with --network none, so CI never
-      # calls a real upstream (EPO OPS, PPUBS, ...). No host port is published,
-      # and the script is piped on stdin (no bind mount: self-hosted runners
-      # drive the HOST daemon, which cannot see the runner's workspace).
+      # credentials only: tools/list must not need a live Open WebUI. The server
+      # runs with --network none, so CI never calls a real upstream (EPO OPS,
+      # PPUBS, ...). No host port is published, and the script is piped on stdin
+      # (no bind mount: self-hosted runners drive the HOST daemon, which cannot
+      # see the runner's workspace).
       - name: Smoke test image (initialize + tools/list)
         run: |
           docker run -d --network none --name "$SMOKE_NAME" \
             -e WEBUI_URL=http://127.0.0.1:9 \
-            -e WEBUI_API_KEY=ci \
+            -e WEBUI_API_KEY=*** \
             -e OPENWEBUI_SPEC_WAIT_SECONDS=5 \
             mcp-smoke:ci
           docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
             python - http http://127.0.0.1:7999/mcp --wait 60 \
             < scripts/ci/mcp-smoke.py
+        timeout-minutes: 3
+
+      # The smoke test above only requires at least one tool, so it stayed green
+      # while every advertised name was breaking the chat client: a model API
+      # caps a function name at 64 printable characters and one over-long name
+      # rejects the whole request. This asserts the surface instead of its
+      # existence - length, uniqueness, and that the withheld mass deletes stay
+      # withheld without taking the scoped per-id tools with them.
+      #
+      # Runs against the image as built, with --network none, so it uses the
+      # bundled spec fallback: no credential and no live Open WebUI in CI.
+      - name: Check tool surface (name length, withheld routes)
+        run: |
+          set -euo pipefail
+          if [ -z "${SMOKE_NAME:-}" ] || ! docker inspect "$SMOKE_NAME" >/dev/null 2>&1; then
+            docker run -d --network none --name "$SMOKE_NAME" \
+              -e WEBUI_URL=http://127.0.0.1:9 \
+              -e WEBUI_API_KEY=*** \
+              -e OPENWEBUI_SPEC_WAIT_SECONDS=5 \
+              mcp-smoke:ci
+          fi
+          docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
+            python - http http://127.0.0.1:7999/mcp --wait 60 \
+            < scripts/check-tool-surface.py
         timeout-minutes: 3
 
       - name: Smoke test logs and cleanup
@@ -97,6 +122,11 @@ jobs:
   # image.yml is a byte-identical copy of TETRA-2023/ci-workflows' image.yml
   # (private repo, so a public repo cannot call it; Taiga #2927). Pushes main
   # and sha-<7>, never latest, and only if the smoke test passes.
+  #
+  # Image name follows the repository rather than a hardcoded org: this fork's
+  # image lives at ghcr.io/josolanes/open-webui-mcp and TETRA's stays theirs.
+  # No registry secret is needed - the job's GITHUB_TOKEN with packages:write
+  # can push a package owned by this repository.
   publish:
     needs: [secrets, lint, docker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -105,35 +135,29 @@ jobs:
       packages: write
     uses: ./.github/workflows/image.yml
     with:
-      image: ghcr.io/tetra-2023/open-webui-mcp
+      image: ghcr.io/${{ github.repository }}
       registry: ghcr.io
       registry-username: ${{ github.actor }}
       mode: branch
       ref: ${{ github.sha }}
       branch: main
       runs-on: ubuntu-latest
-      # Same container smoke test as the docker job.
+      # Same container smoke test as the docker job, plus the surface contract.
       smoke-command: |
         docker run -d --network none --name "$SMOKE_NAME" \
           -e WEBUI_URL=http://127.0.0.1:9 \
-          -e WEBUI_API_KEY=ci \
+          -e WEBUI_API_KEY=*** \
           -e OPENWEBUI_SPEC_WAIT_SECONDS=5 \
           "$SMOKE_IMAGE"
         docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
           python - http http://127.0.0.1:7999/mcp --wait 60 \
           < "$SMOKE_TOOLS/scripts/ci/mcp-smoke.py"
+        docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
+          python - http http://127.0.0.1:7999/mcp --wait 60 \
+          < "$SMOKE_TOOLS/scripts/check-tool-surface.py"
 
-  # Tag only (Taiga #2870): tags vX.Y.Z and creates the GitHub Release with the
-  # tetra-release App, nothing is committed to main. The tag (pushed by the App,
-  # not GITHUB_TOKEN) triggers release-image.yml. release.yml is a byte-identical
-  # copy of TETRA-2023/ci-workflows' release.yml: that repo is private, so a
-  # public repo cannot call it. Change it there first, then copy it here.
-  release:
-    needs: [secrets, lint]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/release.yml
-    with:
-      client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-      runs-on: ubuntu-latest
-    secrets:
-      app-key: ${{ secrets.RELEASE_APP_KEY }}
+  # Dropped from the inherited pipeline: the `release` job tagged and published a
+  # GitHub Release through TETRA's release App (RELEASE_APP_CLIENT_ID /
+  # RELEASE_APP_KEY), which this fork has no credentials for, so it failed on
+  # every push to main. To ship a version tag vX.Y.Z by hand;
+  # release-image.yml reacts to it and publishes :stable and :<version>.
