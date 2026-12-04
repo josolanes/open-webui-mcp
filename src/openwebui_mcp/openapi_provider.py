@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, RouteMap
-from fastmcp.utilities.openapi import HTTPRoute
+from fastmcp.utilities.openapi import HTTPRoute, parse_openapi_to_http_routes
 
 from openwebui_mcp.auth import get_user_token
 from openwebui_mcp.tool_names import build_mcp_names, max_length, scheme
@@ -23,23 +23,28 @@ SPECS_DIR = Path(__file__).parent / "specs"
 
 # Endpoints that destroy more than the caller can reconstruct, and that accept
 # no parameter at all: an empty argument object is enough to fire them, so
-# nothing slows a model down that reaches for one by accident. Each was checked
+# nothing slows down a model that reaches for one by mistake. Each was checked
 # against the live spec for required parameters and a request body.
 #
-# The scoped equivalents stay available - DELETE /api/v1/chats/{id},
-# DELETE /api/v1/files/{id}, DELETE /api/v1/memories/delete/user is the only
-# memories wipe and is dropped with it, and so on - so an assistant can still
-# do the targeted version of each job.
-DANGEROUS_ROUTES: tuple[str, ...] = (
-    r"^/api/v1/chats/$",  # delete every chat of the API key's user
-    r"^/api/v1/files/all$",  # delete every uploaded file
-    r"^/api/v1/memories/delete/user$",  # delete every stored memory
-    r"^/api/v1/memories/reset$",  # reset memory from the vector db
-    r"^/api/v1/retrieval/reset/db$",  # drop and rebuild the vector database
-    r"^/api/v1/retrieval/reset/uploads$",  # delete the upload directory
+# Matched on method AND path. Method matters: GET /api/v1/chats/ is the
+# read-only "list my chats" and must stay, while DELETE on the same path wipes
+# the history. The scoped equivalents are kept, so deleting one chat by id or
+# resetting one user's memory still works.
+#
+# Reversible mass operations are deliberately NOT here - archive/unarchive all
+# chats and unshare all chats can be undone - so the list stays short enough to
+# reason about.
+DANGEROUS_ROUTES: tuple[tuple[str, str], ...] = (
+    ("DELETE", r"^/api/v1/chats$"),  # every chat of the API key's user
+    ("DELETE", r"^/api/v1/files/all$"),  # every uploaded file
+    ("DELETE", r"^/api/v1/memories/delete/user$"),  # every stored memory
+    ("POST", r"^/api/v1/memories/reset$"),  # reset memory from the vector db
+    ("POST", r"^/api/v1/retrieval/reset/db$"),  # drop and rebuild the vector db
+    ("POST", r"^/api/v1/retrieval/reset/uploads$"),  # delete the upload directory
+    ("DELETE", r"^/api/v1/models/delete/all$"),  # every custom model
 )
 
-_DANGEROUS_PATTERNS = [re.compile(p) for p in DANGEROUS_ROUTES]
+_DANGEROUS = [(m, re.compile(p)) for m, p in DANGEROUS_ROUTES]
 
 
 def _load_bundled_spec() -> dict:
@@ -95,30 +100,27 @@ def _load_openapi_spec() -> dict:
     return spec
 
 
-def _dangerous_enabled() -> bool:
+def _exclude_dangerous_enabled() -> bool:
     """Whether DANGEROUS_ROUTES are withheld from the tool list."""
-    return (os.getenv("OPENWEBUI_EXCLUDE_DANGEROUS_ROUTES") or "true").strip().lower() not in (
-        "false",
-        "0",
-        "no",
-        "off",
-    )
+    raw = (os.getenv("OPENWEBUI_EXCLUDE_DANGEROUS_ROUTES") or "true").strip().lower()
+    return raw not in ("false", "0", "no", "off")
 
 
 def _route_map_fn(route: HTTPRoute, route_type: MCPType) -> MCPType | None:
     """Return the component type for one route, withholding mass-destructive ones.
 
-    Runs after the RouteMap list, so it only has to override the routes it
-    cares about and returns None to leave everything else as mapped.
+    Runs after the RouteMap list, so it only overrides the routes it cares
+    about and returns None to leave everything else exactly as mapped.
     """
-    if not _dangerous_enabled():
+    if not _exclude_dangerous_enabled():
         return None
-    for pattern in _DANGEROUS_PATTERNS:
-        if pattern.search(route.path or ""):
+    method = str(route.method or "").upper()
+    path = route.path or ""
+    for wanted, pattern in _DANGEROUS:
+        if method == wanted and pattern.search(path):
             print(
-                f"Withholding {route.method} {route.path} from the tool list "
-                "(irreversible, takes no parameter; "
-                "OPENWEBUI_EXCLUDE_DANGEROUS_ROUTES=false to expose)",
+                f"Withholding {method} {path} from the tool list: irreversible and takes "
+                "no parameter (OPENWEBUI_EXCLUDE_DANGEROUS_ROUTES=false to expose)",
                 file=sys.stderr,
             )
             return MCPType.EXCLUDE
@@ -161,21 +163,24 @@ def create_mcp_server() -> FastMCP:
     spec = _load_openapi_spec()
     route_maps = _build_route_maps()
 
-    # Names are keyed by operationId, which FastMCP looks up before deriving a
-    # name itself. Parsing the spec here is what makes that possible: the same
-    # parse the provider does internally, and cheap next to the HTTP it replaces.
+    # mcp_names is keyed by operationId, which FastMCP consults before deriving
+    # a name itself, so supplying every operationId here gives complete control
+    # over the advertised names. Parsing the spec is what the provider does
+    # internally anyway, and cheap next to the HTTP round trip it replaces.
     mcp_names = None
-    if scheme() != "upstream":
-        from fastmcp.utilities.openapi import parse_openapi_to_http_routes
-
-        mcp_names = build_mcp_names(parse_openapi_to_http_routes(spec), max_length())
+    if scheme() == "upstream":
         print(
-            f"Tool names: short scheme, {len(mcp_names)} operations, "
-            f"budget {max_length()} characters",
+            "Tool names: upstream (operationId-derived; over 64 characters once a client "
+            "prefixes them)",
             file=sys.stderr,
         )
     else:
-        print("Tool names: upstream (operationId-derived, can exceed 64 with a prefix)", file=sys.stderr)
+        budget = max_length()
+        mcp_names = build_mcp_names(parse_openapi_to_http_routes(spec), budget)
+        print(
+            f"Tool names: short scheme, {len(mcp_names)} operations, budget {budget} characters",
+            file=sys.stderr,
+        )
 
     webui_url = os.getenv("WEBUI_URL", "http://localhost:3000")
     transport = AuthTransport(webui_url)
