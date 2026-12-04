@@ -40,6 +40,29 @@ jobs:
       - name: Run actionlint on workflows
         uses: raven-actions/actionlint@v2
 
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: Install uv
+        run: pip install --no-cache-dir uv
+
+      # uv sync installs the dev group (pytest, ruff) from the lockfile, so the
+      # versions CI checks against are the ones the image was built from.
+      - name: Sync dependencies
+        run: uv sync --locked --python-preference=only-system
+
+      - name: Ruff
+        run: uv run ruff check src tests
+
+      - name: Pytest
+        run: uv run pytest -q
+
   docker:
     needs: [secrets, lint]
     runs-on: ubuntu-latest
@@ -101,7 +124,7 @@ jobs:
       - name: Check tool surface (name length, withheld routes)
         run: |
           set -euo pipefail
-          if [ -z "${SMOKE_NAME:-}" ] || ! docker inspect "$SMOKE_NAME" >/dev/null 2>&1; then
+          if ! docker inspect "$SMOKE_NAME" >/dev/null 2>&1; then
             docker run -d --network none --name "$SMOKE_NAME" \
               -e WEBUI_URL=http://127.0.0.1:9 \
               -e WEBUI_API_KEY=*** \
@@ -126,9 +149,17 @@ jobs:
   # Image name follows the repository rather than a hardcoded org: this fork's
   # image lives at ghcr.io/josolanes/open-webui-mcp and TETRA's stays theirs.
   # No registry secret is needed - the job's GITHUB_TOKEN with packages:write
-  # can push a package owned by this repository.
+  # can push a package this repository owns.
+  #
+  # sha-keep is 0 on purpose. image.yml's retention step builds its API path as
+  # /orgs/<owner>/packages/..., which is correct for an organization but 404s for
+  # a personal namespace like josolanes - the GHCR API needs /users/<owner>/...
+  # there. That step runs after a successful push and fails the job on any API
+  # error, so leaving it on would report a red publish for an image that is
+  # already in the registry. 0 keeps every sha- version; prune by hand or fix the
+  # path in image.yml if the package needs trimming.
   publish:
-    needs: [secrets, lint, docker]
+    needs: [secrets, lint, python, docker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -142,6 +173,7 @@ jobs:
       ref: ${{ github.sha }}
       branch: main
       runs-on: ubuntu-latest
+      sha-keep: 0
       # Same container smoke test as the docker job, plus the surface contract.
       smoke-command: |
         docker run -d --network none --name "$SMOKE_NAME" \
