@@ -28,14 +28,19 @@ SPECS_DIR = Path(__file__).parent / "specs"
 #
 # Matched on method AND path. Method matters: GET /api/v1/chats/ is the
 # read-only "list my chats" and must stay, while DELETE on the same path wipes
-# the history. The scoped equivalents are kept, so deleting one chat by id or
-# resetting one user's memory still works.
+# the history. Trailing slashes matter the same way - FastMCP hands over the
+# path as the spec writes it, and Open WebUI declares the chats collection as
+# "/api/v1/chats/", so a pattern ending in "chats$" matches nothing at all.
+# Verified against a running server, not assumed: the first version of this
+# list silently withheld zero chats until that slash was made optional.
 #
-# Reversible mass operations are deliberately NOT here - archive/unarchive all
-# chats and unshare all chats can be undone - so the list stays short enough to
+# The scoped equivalents stay available (delete one chat by id, delete one
+# file, reset one memory), so the targeted version of each job still works.
+# Reversible mass operations are deliberately absent - archive/unarchive all
+# chats and unshare all chats can be undone - to keep this list short enough to
 # reason about.
 DANGEROUS_ROUTES: tuple[tuple[str, str], ...] = (
-    ("DELETE", r"^/api/v1/chats$"),  # every chat of the API key's user
+    ("DELETE", r"^/api/v1/chats/?$"),  # every chat of the API key's user
     ("DELETE", r"^/api/v1/files/all$"),  # every uploaded file
     ("DELETE", r"^/api/v1/memories/delete/user$"),  # every stored memory
     ("POST", r"^/api/v1/memories/reset$"),  # reset memory from the vector db
