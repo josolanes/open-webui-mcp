@@ -195,7 +195,9 @@ def main(argv=None):
     """Run the assertions against a live MCP endpoint."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", choices=["http"], help="only http is supported")
-    parser.add_argument("url", help="streamable-HTTP MCP endpoint, e.g. http://127.0.0.1:7999/mcp")
+    parser.add_argument(
+        "url", help="streamable-HTTP MCP endpoint, e.g. http://127.0.0.1:7999/mcp"
+    )
     parser.add_argument(
         "--prefix-length",
         type=int,
@@ -235,20 +237,21 @@ def main(argv=None):
         )
 
     if not args.skip_naming:
-        over = sorted(names, key=len, reverse=True)[:0] if False else sorted(
-            (n for n in names if len(n) > limit), key=len, reverse=True
-        )
+        over = sorted((n for n in names if len(n) > limit), key=len, reverse=True)
         if over:
             violations.append(
-                "%d name(s) over %d characters (budget = %d API limit - %d prefix); longest %d:"
-                % (len(over), limit, API_NAME_LIMIT, args.prefix_length, len(over[0]))
+                "%d name(s) over %d characters (budget = %d API limit - %d prefix);"
+                " longest %d:" % (len(over), limit, API_NAME_LIMIT, args.prefix_length, len(over[0]))
             )
             violations.extend(over[:15])
 
-        unprintable = sorted(n for n in names if not n or any(ord(c) < 32 or ord(c) > 126 for c in n))
+        unprintable = sorted(
+            n for n in names if not n or any(ord(c) < 32 or ord(c) > 126 for c in n)
+        )
         if unprintable:
             violations.append(
-                "%d name(s) empty or outside printable ASCII: %r" % (len(unprintable), unprintable[:10])
+                "%d name(s) empty or outside printable ASCII: %r"
+                % (len(unprintable), unprintable[:10])
             )
 
         seen = set()
@@ -258,10 +261,10 @@ def main(argv=None):
 
     leaked = sorted(route for route, forms in MUST_BE_ABSENT.items() if present & set(forms))
     if leaked:
-        violations.append(
-            "irreversible mass-delete route(s) are advertised: "
-            + "; ".join("%s as %r" % (route, sorted(present & set(MUST_BE_ABSENT[route]))) for route in leaked)
+        listed = "; ".join(
+            "%s as %r" % (route, sorted(present & set(MUST_BE_ABSENT[route]))) for route in leaked
         )
+        violations.append("irreversible mass-delete route(s) are advertised: " + listed)
 
     missing = sorted(route for route, forms in MUST_BE_PRESENT.items() if not present & set(forms))
     if missing:
