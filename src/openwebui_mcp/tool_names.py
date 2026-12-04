@@ -7,10 +7,10 @@ WebUI's operationIds embed the entire request path, for example
 ``generate_follow_ups_api_v1_tasks_follow_up_completions_post``.
 
 A long name is legal MCP on its own, but a chat client namespaces each tool
-before handing the list to a model API (``mcp__<server>__<name>`` and similar),
-and that API caps a function name at 64 printable characters. One over-long
-name makes the API reject the **whole** request, so the conversation fails on
-every message rather than only on the tool call.
+before handing the list to a model API, and that API caps a function name at 64
+printable characters. One over-long name makes the API reject the **whole**
+request, so the conversation fails on every message rather than only on the
+tool call.
 
 Measured against this deployment (Open WebUI tracking ``:main``, FastMCP
 3.4.11, 408 tool-eligible routes after the RouteMap filter): 60 names land at
@@ -50,7 +50,7 @@ DEFAULT_MAX_LENGTH = 36
 _MIN_LENGTH = 16
 _MAX_LENGTH_LIMIT = 64
 
-# Length of the sha1 digest kept on a name that had to be cut, plus its "_".
+# Length of the digest tail kept on a name that had to be cut, "_" included.
 _DIGEST_SUFFIX = 9
 
 # HTTP methods that may appear as the trailing operationId segment.
@@ -102,21 +102,25 @@ def short_name(
     carried over, because the group prefix already says which part of the API
     the tool belongs to and the path is recoverable from the action's own words
     and the tool's description.
+
+    A route with no ``operationId`` keeps its path instead: there is nothing to
+    strip redundancy from, and cutting it would collapse every such route onto
+    something like ``misc_get``.
     """
-    fallback = _normalise(operation_id) if operation_id else _slug(f"{method} {path}")
-    if not operation_id:
-        operation_id = fallback
+    has_id = bool(operation_id)
+    action = _normalise(operation_id) if has_id else _slug(f"{method} {path}")
+    fallback = action
 
     slug_path = _slug(path or "")
     lower_method = (method or "").lower()
-    action = _normalise(operation_id)
 
     # Longest suffix first: "_<path>_<method>" before "_<path>" before "_<method>",
     # so the whole trailing route is removed in one step when it is present.
-    for suffix in (f"_{slug_path}_{lower_method}", f"_{slug_path}", f"_{lower_method}"):
-        if suffix and action.endswith(suffix) and len(action) > len(suffix):
-            action = action[: -len(suffix)]
-            break
+    if has_id:
+        for suffix in (f"_{slug_path}_{lower_method}", f"_{slug_path}", f"_{lower_method}"):
+            if suffix and action.endswith(suffix) and len(action) > len(suffix):
+                action = action[: -len(suffix)]
+                break
 
     tag_list = [t for t in (tags or []) if t]
     group = _slug(tag_list[0]) if tag_list else "misc"
@@ -130,7 +134,7 @@ def short_name(
 
     name = re.sub(r"_{2,}", "_", name).strip("_")
     if not name:
-        name = fallback
+        name = fallback or "misc_unnamed"
 
     if len(name) > limit:
         # Deterministic digest of the full name: two operations that share a
