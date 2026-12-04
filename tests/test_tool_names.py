@@ -10,8 +10,6 @@ running server.
 
 import re
 
-import pytest
-
 from openwebui_mcp.tool_names import (
     DEFAULT_MAX_LENGTH,
     build_mcp_names,
@@ -35,7 +33,12 @@ class TestShortName:
         assert name == "chats_get_chat_by_id"
 
     def test_group_comes_from_the_first_tag(self):
-        name = short_name("POST", "/api/v1/tasks/title/completions", "generate_title_api_v1_tasks_title_completions_post", ["tasks"])
+        name = short_name(
+            "POST",
+            "/api/v1/tasks/title/completions",
+            "generate_title_api_v1_tasks_title_completions_post",
+            ["tasks"],
+        )
         assert name == "tasks_generate_title"
 
     def test_action_already_carrying_the_group_is_not_prefixed_twice(self):
@@ -58,7 +61,12 @@ class TestShortName:
         assert name == "misc_get_all_models"
 
     def test_result_is_a_valid_identifier(self):
-        name = short_name("POST", "/api/v1/knowledge/file/{id}/update", "add_file_to_knowledge_by_id_api_v1_knowledge__id__update_post", ["knowledge"])
+        name = short_name(
+            "POST",
+            "/api/v1/knowledge/file/{id}/update",
+            "add_file_to_knowledge_by_id_api_v1_knowledge__id__update_post",
+            ["knowledge"],
+        )
         assert re.fullmatch(r"[a-z][a-z0-9_]*", name), name
 
     def test_no_empty_or_doubled_underscores(self):
@@ -71,23 +79,52 @@ class TestShortName:
         args = ("GET", "/api/v1/chats/list", "get_session_user_chat_list_api_v1_chats_list_get", ["chats"])
         assert short_name(*args) == short_name(*args)
 
-    def test_operation_without_an_id_falls_back_to_method_and_path(self):
+    def test_operation_without_an_id_keeps_its_path(self):
+        # Suffix stripping removes redundancy between an operationId and its
+        # route. With no operationId there is nothing redundant, and stripping
+        # anyway collapsed every such route toward "<group>_get".
         name = short_name("GET", "/api/v1/health/check", None, ["utils"])
-        assert name
+        assert name == "utils_get_api_v1_health_check"
         assert re.fullmatch(r"[a-z][a-z0-9_]*", name)
 
+    def test_different_paths_without_ids_stay_distinguishable(self):
+        first = short_name("GET", "/api/v1/health/check", None, ["utils"])
+        second = short_name("GET", "/api/v1/health/deep", None, ["utils"])
+        assert first != second
+
     def test_over_budget_name_is_cut_with_a_digest(self):
-        long_id = "a" * 20 + "_api_v1_knowledge_external_connections__id__retrieve_test"
-        name = short_name("POST", "/api/v1/knowledge/external_connections/{id}/retrieve_test", long_id, ["knowledge"], limit=36)
-        assert len(name) == 36
-        assert re.fullmatch(r"[a-z][a-z0-9_]*", name)
+        # A long action that the suffix strip cannot shorten, so the digest path
+        # is the only thing keeping it inside the budget.
+        action = "verify_terminal_server_configuration_credentials_probe"
+        name = short_name("POST", "/x", action, ["configs"], limit=36)
+        assert len(name) <= 36
+        assert re.fullmatch(r"[a-z][a-z0-9_]*", name), name
+        # Head kept, digest appended: distinguishable from a sibling that shares
+        # the head rather than truncated onto it.
+        assert name.startswith("configs_verify_terminal")
+        assert not action.startswith("configs_")  # this case is the prefixing path
+
+    def test_digest_is_deterministic(self):
+        action = "verify_terminal_server_configuration_credentials_probe"
+        assert short_name("POST", "/x", action, ["configs"], limit=36) == short_name(
+            "POST", "/x", action, ["configs"], limit=36
+        )
 
     def test_digest_disambiguates_a_shared_head(self):
         # Two operations whose heads collide must not produce the same name.
-        first = short_name("POST", "/api/v1/terminals/{server_id}/proxy/a", "proxy_terminal_api_v1_terminals__server_id__proxy_a" + "_x" * 20, ["terminals"], limit=30)
-        second = short_name("POST", "/api/v1/terminals/{server_id}/proxy/b", "proxy_terminal_api_v1_terminals__server_id__proxy_b" + "_x" * 20, ["terminals"], limit=30)
+        first = short_name(
+            "POST", "/x", "proxy_terminal_server_endpoint_alpha" + "_x" * 20, ["terminals"], limit=30
+        )
+        second = short_name(
+            "POST", "/x", "proxy_terminal_server_endpoint_beta" + "_x" * 20, ["terminals"], limit=30
+        )
         assert first != second
         assert len(first) <= 30 and len(second) <= 30
+        assert first.rsplit("_", 1)[0] == second.rsplit("_", 1)[0]  # same head, different tail
+
+    def test_name_within_budget_gets_no_digest(self):
+        name = short_name("GET", "/api/v1/chats/{id}", "get_chat_by_id_api_v1_chats__id__get", ["chats"], limit=36)
+        assert name == "chats_get_chat_by_id"  # no "_<8 hex>" tail
 
     def test_default_budget_leaves_room_for_a_client_prefix(self):
         assert DEFAULT_MAX_LENGTH <= API_NAME_LIMIT - 20
@@ -139,7 +176,12 @@ class TestBuildMcpNames:
 
     def test_every_value_honours_the_budget(self):
         routes = [
-            _Route("POST", "/api/v1/knowledge/external_connections/{id}/retrieve_test", "test_external_knowledge_retrieval_api_v1_knowledge_external_connections__id__retrieve_test", ["knowledge"]),
+            _Route(
+                "POST",
+                "/api/v1/knowledge/external_connections/{id}/retrieve_test",
+                "test_external_knowledge_retrieval_api_v1_knowledge_external_connections__id__retrieve_test",
+                ["knowledge"],
+            ),
             _Route("GET", "/api/v1/chats/{id}", "get_chat_by_id_api_v1_chats__id__get", ["chats"]),
         ]
         names = build_mcp_names(routes, 32)
