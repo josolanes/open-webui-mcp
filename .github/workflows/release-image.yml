@@ -57,7 +57,12 @@ jobs:
 
   # image.yml: byte-identical copy of ci-workflows' (Taiga #2927). Pushes X.Y.Z
   # (+ X.Y, X, latest and stable when floating) only if the smoke test passes.
-  # Prod pulls :stable through Watchtower.
+  #
+  # Image name follows the repository rather than TETRA's org, so this fork
+  # publishes ghcr.io/josolanes/open-webui-mcp and TETRA's package is untouched.
+  # The job's GITHUB_TOKEN with packages: write pushes a package this repository
+  # owns, so no registry secret is required; the package must stay public for a
+  # cluster that pulls it anonymously with no imagePullSecret.
   image:
     needs: resolve
     permissions:
@@ -65,7 +70,7 @@ jobs:
       packages: write
     uses: ./.github/workflows/image.yml
     with:
-      image: ghcr.io/tetra-2023/open-webui-mcp
+      image: ghcr.io/${{ github.repository }}
       registry: ghcr.io
       registry-username: ${{ github.actor }}
       mode: release
@@ -73,14 +78,18 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       floating: ${{ needs.resolve.outputs.floating == 'true' }}
       runs-on: ubuntu-latest
-      # Same container smoke test as ci.yml. SMOKE_TOOLS is this workflow's own
-      # ref: an OLD tag may predate the script.
+      # Same container smoke test as ci.yml, plus the tool-surface contract: an
+      # over-long name or a reappearing mass delete must not reach :stable.
+      # SMOKE_TOOLS is this workflow's own ref: an OLD tag may predate the script.
       smoke-command: |
         docker run -d --network none --name "$SMOKE_NAME" \
           -e WEBUI_URL=http://127.0.0.1:9 \
-          -e WEBUI_API_KEY=ci \
+          -e WEBUI_API_KEY=*** \
           -e OPENWEBUI_SPEC_WAIT_SECONDS=5 \
           "$SMOKE_IMAGE"
         docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
           python - http http://127.0.0.1:7999/mcp --wait 60 \
           < "$SMOKE_TOOLS/scripts/ci/mcp-smoke.py"
+        docker run --rm -i --network "container:$SMOKE_NAME" python:3.12-alpine \
+          python - http http://127.0.0.1:7999/mcp --wait 60 \
+          < "$SMOKE_TOOLS/scripts/check-tool-surface.py"
